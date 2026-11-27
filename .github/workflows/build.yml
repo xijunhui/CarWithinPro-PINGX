@@ -50,18 +50,47 @@ jobs:
       # Xcode 16.x targets iOS 16.0 and ships Swift 6.0. Do NOT use
       # Xcode 26 here: newer SDKs link symbols iOS 16.4.1 does not
       # provide (that is exactly what killed the original Ninebot 1.0.1).
-      - name: Select Xcode 16.x
+      #
+      # Also: actool refuses to compile the asset catalog when the
+      # selected Xcode's iphonesimulator SDK has no matching simulator
+      # runtime installed on the runner ("No simulator runtime version
+      # ... available to use with iphonesimulator SDK"). So pick the
+      # highest 16.x whose simulator SDK build version matches an
+      # installed runtime, and fall back to the image default otherwise.
+      - name: Select Xcode 16.x with a matching simulator runtime
         run: |
-          ls /Applications | grep -i xcode || true
-          if [ -d /Applications/Xcode_16.4.app ]; then
-            sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
-          else
-            for d in $(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -r); do
-              sudo xcode-select -s "$d/Contents/Developer" && break
+          set -eu
+          echo "== installed simulator runtimes =="
+          xcrun simctl list runtimes || true
+          echo "== available Xcode installations =="
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+
+          pick=""
+          for d in $(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -r); do
+            DEV="$d/Contents/Developer"
+            BVER=$(DEVELOPER_DIR="$DEV" xcrun --sdk iphonesimulator --show-sdk-build-version 2>/dev/null || true)
+            if [ -n "$BVER" ] && xcrun simctl list runtimes | grep -q "$BVER"; then
+              pick="$DEV"
+              echo "selected $DEV (sim SDK $BVER matches an installed runtime)"
+              break
+            fi
+            echo "skip $d (sim SDK ${BVER:-unknown} has no matching installed runtime)"
+          done
+
+          if [ -z "$pick" ]; then
+            for d in /Applications/Xcode_16.4.app /Applications/Xcode_16.3.app /Applications/Xcode_16.2.app; do
+              if [ -d "$d" ]; then pick="$d/Contents/Developer"; echo "runtime mismatch, using $d anyway"; break; fi
             done
           fi
+          if [ -z "$pick" ]; then
+            pick=$(xcode-select -p)
+            echo "no 16.x found, falling back to image default: $pick"
+          fi
+
+          sudo xcode-select -s "$pick"
           xcodebuild -version
           swift --version
+          echo "iphonesimulator SDK build: $(xcrun --sdk iphonesimulator --show-sdk-build-version || true)"
 
       # Regenerates TDSCarKit.xcodeproj and adds App/BundledIdentity/*
       # as bundle resources. Needs only macOS plutil.
